@@ -188,13 +188,7 @@ func prepareEntries(req protocol.BuildRequest, fetched []fetchedItem, nested boo
 		uncompressed int64
 	)
 	for _, item := range fetched {
-		rawName := item.art.Filename
-		if item.art.IsFile() {
-			if override := stringValue(item.art.Metadata, "entry_name"); override != "" {
-				rawName = override
-			}
-		}
-		base := sanitizeFilename(rawName)
+		base := sanitizeFilename(item.art.Filename)
 		if base == "" {
 			base = "item-" + shortID(item.art.ID())
 		}

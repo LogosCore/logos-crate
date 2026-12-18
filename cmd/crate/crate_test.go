@@ -47,10 +47,9 @@ func TestZIPAndTarGZBubbles(t *testing.T) {
 	}, []byte("ELF-bytes"))
 	inFile := store.InputFile(protocol.BuildInputArtifact{
 		FileID:    fID,
-		Filename:  "notes.txt",
+		Filename:  "README.txt",
 		MediaType: "text/plain",
 		Platform:  "any/any",
-		Metadata:  map[string]any{"entry_name": "README.txt"},
 	}, []byte("hello operator"))
 
 	// 1. ZIP

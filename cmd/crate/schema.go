@@ -22,15 +22,6 @@ var multiItemInputs = []protocol.BuildInput{
 		Multiple:    true,
 		MaxItems:    16,
 		AllowFiles:  true,
-		FileMetadata: []protocol.FieldSpec{
-			{
-				Key:         "entry_name",
-				Type:        protocol.FieldString,
-				Label:       "Name inside container",
-				MaxLength:   120,
-				Description: "Optional filename to store this uploaded file under inside the container.",
-			},
-		},
 	},
 }
 
