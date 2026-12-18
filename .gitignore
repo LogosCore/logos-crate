@@ -1,0 +1,9 @@
+.env
+.dev/
+/crate
+
+# Dev only: local workspace and compose override
+go.work
+go.work.sum
+docker-compose.override.yml
+.dev-bin/

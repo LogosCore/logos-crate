@@ -1,0 +1,34 @@
+# Local development: joins logos-core's network to reach core and its
+# RabbitMQ.
+# Start logos-core first, set RABBITMQ_PASSWORD in .env, then:
+#
+#   docker compose up -d --build
+services:
+  crate:
+    build:
+      context: .
+      args:
+        VERSION: dev
+    image: logos-crate:dev
+    container_name: logos-crate
+    restart: unless-stopped
+    environment:
+      FACTORY_ID: ${FACTORY_ID:-crate-local}
+      FACTORY_DEV: ${FACTORY_DEV:-false}
+      LOGOS_CORE_BASE_URL: ${LOGOS_CORE_BASE_URL:-http://logos-core-dev:8002}
+      LOGOS_CORE_CERT_SHA256: ${LOGOS_CORE_CERT_SHA256:-}
+      LOGOS_CORE_TLS_INSECURE: ${LOGOS_CORE_TLS_INSECURE:-}
+      RABBITMQ_HOST: ${RABBITMQ_HOST:-logos-rabbitmq}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-}
+      RABBITMQ_USER: ${RABBITMQ_USER:-logos}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-/}
+      RABBITMQ_TLS: ${RABBITMQ_TLS:-false}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+    networks:
+      - logos
+
+networks:
+  logos:
+    external: true
+    name: logos-core_logos
