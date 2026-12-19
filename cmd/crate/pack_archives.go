@@ -3,10 +3,10 @@ package main
 import (
 	"archive/tar"
 	"archive/zip"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -15,8 +15,8 @@ import (
 	"github.com/logoscore/logos-golang-protocol/protocol"
 )
 
-func packZIP(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries) ([]byte, bool, error) {
-	password := stringValue(req.Values, "password")
+func packZIP(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries) (string, bool, error) {
+	password := rawStringValue(req.Values, "password")
 	storeOnly := stringValue(req.Values, "compression") == "store"
 	if password != "" {
 		return packEncryptedZIP(ctx, job, req, prep, password, storeOnly)
@@ -26,10 +26,19 @@ func packZIP(ctx context.Context, job *factory.Job, req protocol.BuildRequest, p
 	if storeOnly {
 		method = zip.Store
 	}
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+	outPath := filepath.Join(prep.workDir, "out.zip")
+	outFile, err := os.Create(outPath)
+	if err != nil {
+		return "", false, err
+	}
+	defer func() { _ = outFile.Close() }()
+
+	zw := zip.NewWriter(outFile)
 	now := time.Now().UTC()
 	for _, e := range prep.entries {
+		if err := ctx.Err(); err != nil {
+			return "", false, err
+		}
 		hdr := &zip.FileHeader{Name: e.relPath, Method: method, Modified: now}
 		if e.execBit {
 			hdr.SetMode(0o755)
@@ -38,35 +47,28 @@ func packZIP(ctx context.Context, job *factory.Job, req protocol.BuildRequest, p
 		}
 		w, err := zw.CreateHeader(hdr)
 		if err != nil {
-			return nil, false, fmt.Errorf("zip create %q: %w", e.relPath, err)
+			return "", false, fmt.Errorf("zip create %q: %w", e.relPath, err)
 		}
-		if _, err := w.Write(e.data); err != nil {
-			return nil, false, fmt.Errorf("zip write %q: %w", e.relPath, err)
+		if err := copyFileToWriter(e.srcPath, w); err != nil {
+			return "", false, fmt.Errorf("zip write %q: %w", e.relPath, err)
 		}
-		job.Logf("packed %s (%d bytes)", e.relPath, len(e.data))
+		job.Logf("packed %s (%d bytes)", e.relPath, e.size)
 	}
 	if err := zw.Close(); err != nil {
-		return nil, false, fmt.Errorf("zip close: %w", err)
+		return "", false, fmt.Errorf("zip close: %w", err)
 	}
-	return buf.Bytes(), false, nil
+	if err := outFile.Close(); err != nil {
+		return "", false, err
+	}
+	return outPath, false, nil
 }
 
-func packEncryptedZIP(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries, password string, storeOnly bool) ([]byte, bool, error) {
+func packEncryptedZIP(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries, password string, storeOnly bool) (string, bool, error) {
 	bin, ok := findTool("7zz", "7z")
 	if !ok {
-		return nil, false, factory.Fail("missing_tool", "7z is required to create password-protected ZIP archives")
+		return "", false, factory.Fail("missing_tool", "7z is required to create password-protected ZIP archives")
 	}
-	workDir, err := os.MkdirTemp("", "crate-zip-*")
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = os.RemoveAll(workDir) }()
-
-	stageDir, err := writeStageDir(workDir, prep)
-	if err != nil {
-		return nil, false, err
-	}
-	outPath := filepath.Join(workDir, "out.zip")
+	outPath := filepath.Join(prep.workDir, "out.zip")
 	enc := "AES256"
 	if stringValue(req.Values, "encryption") == "zipcrypto" {
 		enc = "ZipCrypto"
@@ -76,16 +78,17 @@ func packEncryptedZIP(ctx context.Context, job *factory.Job, req protocol.BuildR
 		level = "-mx=0"
 	}
 	job.Logf("packing password-protected ZIP (%s, %d entries)", enc, len(prep.entries))
-	// Note: password is never logged.
-	if out, err := runTool(ctx, stageDir, bin, "a", "-tzip", "-y", level, "-mem="+enc, "-p"+password, outPath, "."); err != nil {
-		job.Logf("7z failed: %s", string(out))
-		return nil, false, factory.Fail("pack_failed", "failed to create encrypted ZIP archive")
+	if out, err := runTool(ctx, prep.stageDir, bin, "a", "-tzip", "-y", level, "-mem="+enc, "-p"+password, outPath, "."); err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		job.Logf("7z failed: %s", redactSecret(out, password))
+		return "", false, factory.Fail("pack_failed", "failed to create encrypted ZIP archive")
 	}
-	data, err := os.ReadFile(outPath)
-	return data, true, err
+	return outPath, true, nil
 }
 
-func packTarGZ(job *factory.Job, req protocol.BuildRequest, prep preparedEntries) ([]byte, error) {
+func packTarGZ(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries) (string, error) {
 	level := gzip.DefaultCompression
 	switch stringValue(req.Values, "compression_level") {
 	case "fast":
@@ -93,14 +96,23 @@ func packTarGZ(job *factory.Job, req protocol.BuildRequest, prep preparedEntries
 	case "best":
 		level = gzip.BestCompression
 	}
-	var buf bytes.Buffer
-	gw, err := gzip.NewWriterLevel(&buf, level)
+	outPath := filepath.Join(prep.workDir, "out.tar.gz")
+	outFile, err := os.Create(outPath)
 	if err != nil {
-		return nil, err
+		return "", err
+	}
+	defer func() { _ = outFile.Close() }()
+
+	gw, err := gzip.NewWriterLevel(outFile, level)
+	if err != nil {
+		return "", err
 	}
 	tw := tar.NewWriter(gw)
 	now := time.Now().UTC()
 	for _, e := range prep.entries {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		mode := int64(0o644)
 		if e.execBit {
 			mode = 0o755
@@ -108,47 +120,40 @@ func packTarGZ(job *factory.Job, req protocol.BuildRequest, prep preparedEntries
 		if err := tw.WriteHeader(&tar.Header{
 			Name:    e.relPath,
 			Mode:    mode,
-			Size:    int64(len(e.data)),
+			Size:    e.size,
 			ModTime: now,
 		}); err != nil {
-			return nil, fmt.Errorf("tar header %q: %w", e.relPath, err)
+			return "", fmt.Errorf("tar header %q: %w", e.relPath, err)
 		}
-		if _, err := tw.Write(e.data); err != nil {
-			return nil, fmt.Errorf("tar write %q: %w", e.relPath, err)
+		if err := copyFileToWriter(e.srcPath, tw); err != nil {
+			return "", fmt.Errorf("tar write %q: %w", e.relPath, err)
 		}
-		job.Logf("packed %s (%d bytes)", e.relPath, len(e.data))
+		job.Logf("packed %s (%d bytes)", e.relPath, e.size)
 	}
 	if err := tw.Close(); err != nil {
-		return nil, fmt.Errorf("tar close: %w", err)
+		return "", fmt.Errorf("tar close: %w", err)
 	}
 	if err := gw.Close(); err != nil {
-		return nil, fmt.Errorf("gzip close: %w", err)
+		return "", fmt.Errorf("gzip close: %w", err)
 	}
-	return buf.Bytes(), nil
+	if err := outFile.Close(); err != nil {
+		return "", err
+	}
+	return outPath, nil
 }
 
-func pack7z(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries) ([]byte, bool, error) {
+func pack7z(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries) (string, bool, error) {
 	bin, ok := findTool("7zz", "7z")
 	if !ok {
-		return nil, false, factory.Fail("missing_tool", "7z is not installed in this crate instance")
+		return "", false, factory.Fail("missing_tool", "7z is not installed in this crate instance")
 	}
-	workDir, err := os.MkdirTemp("", "crate-7z-*")
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = os.RemoveAll(workDir) }()
-
-	stageDir, err := writeStageDir(workDir, prep)
-	if err != nil {
-		return nil, false, err
-	}
-	outPath := filepath.Join(workDir, "out.7z")
+	outPath := filepath.Join(prep.workDir, "out.7z")
 	level := stringValue(req.Values, "compression_level")
 	if level == "" {
 		level = "5"
 	}
 	args := []string{"a", "-t7z", "-y", "-mx=" + level}
-	password := stringValue(req.Values, "password")
+	password := rawStringValue(req.Values, "password")
 	encrypted := password != ""
 	if encrypted {
 		args = append(args, "-p"+password)
@@ -158,36 +163,28 @@ func pack7z(ctx context.Context, job *factory.Job, req protocol.BuildRequest, pr
 	}
 	args = append(args, outPath, ".")
 	job.Logf("running 7z (level %s, encrypted=%v, %d entries)", level, encrypted, len(prep.entries))
-	if out, err := runTool(ctx, stageDir, bin, args...); err != nil {
-		job.Logf("7z failed: %s", string(out))
-		return nil, false, factory.Fail("pack_failed", "7z failed; see build log")
+	if out, err := runTool(ctx, prep.stageDir, bin, args...); err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		job.Logf("7z failed: %s", redactSecret(out, password))
+		return "", false, factory.Fail("pack_failed", "7z failed; see build log")
 	}
-	data, err := os.ReadFile(outPath)
-	return data, encrypted, err
+	return outPath, encrypted, nil
 }
 
-func packRAR(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries) ([]byte, bool, error) {
+func packRAR(ctx context.Context, job *factory.Job, req protocol.BuildRequest, prep preparedEntries) (string, bool, error) {
 	bin, ok := findTool("rar")
 	if !ok {
-		return nil, false, factory.Fail("missing_tool", "rar CLI is not installed in this crate instance")
+		return "", false, factory.Fail("missing_tool", "rar CLI is not installed in this crate instance")
 	}
-	workDir, err := os.MkdirTemp("", "crate-rar-*")
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = os.RemoveAll(workDir) }()
-
-	stageDir, err := writeStageDir(workDir, prep)
-	if err != nil {
-		return nil, false, err
-	}
-	outPath := filepath.Join(workDir, "out.rar")
+	outPath := filepath.Join(prep.workDir, "out.rar")
 	level := stringValue(req.Values, "compression_level")
 	if level == "" {
 		level = "3"
 	}
 	args := []string{"a", "-r", "-idq", "-m" + level}
-	password := stringValue(req.Values, "password")
+	password := rawStringValue(req.Values, "password")
 	encrypted := password != ""
 	if encrypted {
 		if boolValue(req.Values, "encrypt_headers", true) {
@@ -198,10 +195,22 @@ func packRAR(ctx context.Context, job *factory.Job, req protocol.BuildRequest, p
 	}
 	args = append(args, outPath, ".")
 	job.Logf("running rar (level %s, encrypted=%v, %d entries)", level, encrypted, len(prep.entries))
-	if out, err := runTool(ctx, stageDir, bin, args...); err != nil {
-		job.Logf("rar failed: %s", string(out))
-		return nil, false, factory.Fail("pack_failed", "rar failed; see build log")
+	if out, err := runTool(ctx, prep.stageDir, bin, args...); err != nil {
+		if ctx.Err() != nil {
+			return "", false, ctx.Err()
+		}
+		job.Logf("rar failed: %s", redactSecret(out, password))
+		return "", false, factory.Fail("pack_failed", "rar failed; see build log")
 	}
-	data, err := os.ReadFile(outPath)
-	return data, encrypted, err
+	return outPath, encrypted, nil
+}
+
+func copyFileToWriter(srcPath string, dst io.Writer) error {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, err = io.Copy(dst, f)
+	return err
 }

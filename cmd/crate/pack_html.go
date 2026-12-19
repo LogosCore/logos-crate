@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"strings"
 
 	"github.com/logoscore/logos-golang-factory-core/pkg/factory"
 )
@@ -28,6 +27,9 @@ func (b *crateBuilder) buildHTMLSmuggle(ctx context.Context, job *factory.Job) (
 	job.Logf("fetching payload %s (%d bytes)", in.Filename, in.Size)
 	payload, err := job.ReadInput(ctx, in)
 	if err != nil {
+		if ctx.Err() != nil {
+			return factory.Result{}, ctx.Err()
+		}
 		job.Logf("failed to read payload: %v", err)
 		return factory.Result{}, factory.Fail("input_unreadable", err.Error())
 	}
@@ -78,10 +80,9 @@ func (b *crateBuilder) buildHTMLSmuggle(ctx context.Context, job *factory.Job) (
 
 	stem := outputStem(req, ".html")
 	outName := stem + ".html"
-	sum := sha256.Sum256(htmlBytes)
 	job.Step(stepUpload.ID, "uploading "+outName)
-	job.Logf("uploading %s: %d bytes (embedded %s, %d bytes, %s), SHA-256 %x",
-		outName, len(htmlBytes), dlName, len(payload), obf, sum)
+	job.Logf("uploading %s: %d bytes (embedded %s, %d bytes, %s)",
+		outName, len(htmlBytes), dlName, len(payload), obf)
 	if err := job.UploadArtifact(ctx, outName, "text/html; charset=utf-8", bytes.NewReader(htmlBytes)); err != nil {
 		job.Logf("upload failed: %v", err)
 		return factory.Result{}, err
@@ -117,15 +118,15 @@ type htmlSmuggleParams struct {
 
 func renderHTMLSmuggle(p htmlSmuggleParams) ([]byte, bool, error) {
 	var (
-		encodedPayload string
-		keyB64         string
-		ivB64          string
-		encrypted      bool
-		decodeJS       string
+		rawEncoded []byte
+		keyB64     string
+		ivB64      string
+		encrypted  bool
+		decodeJS   string
 	)
 	switch p.Obfuscation {
 	case "base64":
-		encodedPayload = base64.StdEncoding.EncodeToString(p.Payload)
+		rawEncoded = p.Payload
 		decodeJS = `async function decodePayload() { return b64ToBytes(DATA); }`
 	case "aes-gcm":
 		key := make([]byte, 32)
@@ -144,17 +145,19 @@ func renderHTMLSmuggle(p htmlSmuggleParams) ([]byte, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
-		ct := gcm.Seal(nil, iv, p.Payload, nil)
-		encodedPayload = base64.StdEncoding.EncodeToString(ct)
+		rawEncoded = gcm.Seal(nil, iv, p.Payload, nil)
 		keyB64 = base64.StdEncoding.EncodeToString(key)
 		ivB64 = base64.StdEncoding.EncodeToString(iv)
 		encrypted = true
 		decodeJS = `async function decodePayload() {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error("Web Crypto (AES-GCM) requires a secure context (HTTPS or localhost).");
+  }
   const k = await crypto.subtle.importKey("raw", b64ToBytes(KEY), "AES-GCM", false, ["decrypt"]);
   const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(IV) }, k, b64ToBytes(DATA));
   return new Uint8Array(plain);
 }`
-	default: // "xor"
+	case "xor":
 		key := make([]byte, 16)
 		if _, err := rand.Read(key); err != nil {
 			return nil, false, err
@@ -163,7 +166,7 @@ func renderHTMLSmuggle(p htmlSmuggleParams) ([]byte, bool, error) {
 		for i, b := range p.Payload {
 			xored[i] = b ^ key[i%len(key)]
 		}
-		encodedPayload = base64.StdEncoding.EncodeToString(xored)
+		rawEncoded = xored
 		keyB64 = base64.StdEncoding.EncodeToString(key)
 		decodeJS = `async function decodePayload() {
   const raw = b64ToBytes(DATA);
@@ -172,29 +175,21 @@ func renderHTMLSmuggle(p htmlSmuggleParams) ([]byte, bool, error) {
   for (let i = 0; i < raw.length; i++) out[i] = raw[i] ^ k[i % k.length];
   return out;
 }`
+	default:
+		return nil, false, factory.Fail("invalid_obfuscation", fmt.Sprintf("unsupported obfuscation mode %q", p.Obfuscation))
 	}
 
+	// json.Marshal escapes '<', '>', '&', '\u2028', '\u2029', quotes, and
+	// backslashes by default, preventing '</script>' or '<!--' breakout inside
+	// an HTML <script> block.
 	jsStr := func(s string) string {
 		b, _ := json.Marshal(s)
 		return string(b)
 	}
-	var consts strings.Builder
-	fmt.Fprintf(&consts, "const DATA = %s;\n", jsStr(encodedPayload))
-	if keyB64 != "" {
-		fmt.Fprintf(&consts, "const KEY = %s;\n", jsStr(keyB64))
-	}
-	if ivB64 != "" {
-		fmt.Fprintf(&consts, "const IV = %s;\n", jsStr(ivB64))
-	}
-	fmt.Fprintf(&consts, "const FILENAME = %s;\n", jsStr(p.Filename))
-	fmt.Fprintf(&consts, "const MIME = %s;\n", jsStr(p.MediaType))
 
-	autoBlock := ""
-	if p.AutoDownload {
-		autoBlock = "window.addEventListener('DOMContentLoaded', () => { triggerDownload(); });"
-	}
-
-	doc := fmt.Sprintf(`<!DOCTYPE html>
+	var out bytes.Buffer
+	out.Grow(base64.StdEncoding.EncodedLen(len(rawEncoded)) + 2048)
+	fmt.Fprintf(&out, `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -208,6 +203,7 @@ func renderHTMLSmuggle(p htmlSmuggleParams) ([]byte, bool, error) {
   button { background: #111827; color: #fff; border: 0; border-radius: 8px; padding: 10px 20px; font-size: 0.95rem; cursor: pointer; }
   button:hover { background: #374151; }
   .file { font-family: ui-monospace, monospace; font-size: 0.85rem; color: #6b7280; margin-top: 12px; }
+  .err { color: #b91c1c; font-size: 0.85rem; margin-top: 12px; display: none; }
 </style>
 </head>
 <body>
@@ -216,10 +212,35 @@ func renderHTMLSmuggle(p htmlSmuggleParams) ([]byte, bool, error) {
   <p>%s</p>
   <button id="dl" type="button">Download %s</button>
   <div class="file">%s</div>
+  <div id="err" class="err"></div>
 </div>
 <script>
-%s
-function b64ToBytes(b64) {
+const DATA = "`,
+		html.EscapeString(p.Title),
+		html.EscapeString(p.Heading),
+		html.EscapeString(p.Message),
+		html.EscapeString(p.Filename),
+		html.EscapeString(p.Filename),
+	)
+	b64Enc := base64.NewEncoder(base64.StdEncoding, &out)
+	_, _ = b64Enc.Write(rawEncoded)
+	_ = b64Enc.Close()
+	out.WriteString("\";\n")
+	if keyB64 != "" {
+		fmt.Fprintf(&out, "const KEY = %s;\n", jsStr(keyB64))
+	}
+	if ivB64 != "" {
+		fmt.Fprintf(&out, "const IV = %s;\n", jsStr(ivB64))
+	}
+	fmt.Fprintf(&out, "const FILENAME = %s;\n", jsStr(p.Filename))
+	fmt.Fprintf(&out, "const MIME = %s;\n", jsStr(p.MediaType))
+
+	autoBlock := ""
+	if p.AutoDownload {
+		autoBlock = "window.addEventListener('DOMContentLoaded', () => { triggerDownload(); });"
+	}
+
+	fmt.Fprintf(&out, `function b64ToBytes(b64) {
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -227,31 +248,32 @@ function b64ToBytes(b64) {
 }
 %s
 async function triggerDownload() {
-  const bytes = await decodePayload();
-  const blob = new Blob([bytes], { type: MIME });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = FILENAME;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  const errEl = document.getElementById('err');
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+  try {
+    const bytes = await decodePayload();
+    const blob = new Blob([bytes], { type: MIME });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = FILENAME;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) {
+    if (errEl) {
+      errEl.textContent = e && e.message ? e.message : 'Download failed.';
+      errEl.style.display = 'block';
+    }
+  }
 }
 document.getElementById('dl').addEventListener('click', () => { triggerDownload(); });
 %s
 </script>
 </body>
 </html>
-`,
-		html.EscapeString(p.Title),
-		html.EscapeString(p.Heading),
-		html.EscapeString(p.Message),
-		html.EscapeString(p.Filename),
-		html.EscapeString(p.Filename),
-		consts.String(),
-		decodeJS,
-		autoBlock,
-	)
-	return []byte(doc), encrypted, nil
+`, decodeJS, autoBlock)
+
+	return out.Bytes(), encrypted, nil
 }

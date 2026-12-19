@@ -38,10 +38,17 @@ var containerMetadata = []protocol.FieldSpec{
 		Key: "entries", Type: protocol.FieldString, Format: protocol.FormatMultiline, Label: "Contents", Group: "Container", Order: 3, Required: true,
 		Description: "Relative paths of the files inside the container.",
 	},
-	{
-		Key: "encrypted", Type: protocol.FieldBool, Label: "Password protected", Group: "Container", Order: 4,
-		Description: "Whether the archive was encrypted with a password.",
-	},
+}
+
+var encryptableContainerMetadata = append(append([]protocol.FieldSpec{}, containerMetadata...), protocol.FieldSpec{
+	Key: "encrypted", Type: protocol.FieldBool, Label: "Password protected", Group: "Container", Order: 4,
+	Description: "Whether the archive was encrypted with a password.",
+})
+
+var htmlObfuscationOptions = []protocol.EnumOption{
+	{Value: "xor", Label: "XOR + Base64 (works on file:// and HTTP)"},
+	{Value: "aes-gcm", Label: "AES-256-GCM (Web Crypto, requires HTTPS or localhost)"},
+	{Value: "base64", Label: "Plain Base64"},
 }
 
 func folderField(order int) protocol.FieldSpec {
@@ -105,13 +112,13 @@ var buildSchema = protocol.BuildSchema{
 					},
 				},
 			},
-			Metadata: containerMetadata,
+			Metadata: encryptableContainerMetadata,
 		},
 		{
 			ID:             targetTarGZ,
 			Kind:           protocol.BuildKindBundle,
 			Label:          "TAR.GZ archive",
-			Format:         "tar-gz",
+			Format:         protocol.FormatTarGZ,
 			Platforms:      []string{"any/any"},
 			Traits:         []string{"archive"},
 			OptionalTraits: []string{"nested"},
@@ -135,7 +142,7 @@ var buildSchema = protocol.BuildSchema{
 			ID:             target7z,
 			Kind:           protocol.BuildKindBundle,
 			Label:          "7-Zip archive",
-			Format:         "seven-zip",
+			Format:         protocol.Format7z,
 			Platforms:      []string{"any/any"},
 			Traits:         []string{"archive"},
 			OptionalTraits: []string{"encrypted", "nested"},
@@ -159,13 +166,13 @@ var buildSchema = protocol.BuildSchema{
 					Description: "Hide archive filenames when a password is set (-mhe=on).",
 				},
 			},
-			Metadata: containerMetadata,
+			Metadata: encryptableContainerMetadata,
 		},
 		{
 			ID:             targetRAR,
 			Kind:           protocol.BuildKindBundle,
 			Label:          "RAR archive",
-			Format:         "rar",
+			Format:         protocol.FormatRAR,
 			Platforms:      []string{"any/any"},
 			Traits:         []string{"archive"},
 			OptionalTraits: []string{"encrypted", "nested"},
@@ -189,13 +196,13 @@ var buildSchema = protocol.BuildSchema{
 					Description: "Hide archive filenames when a password is set (-hp).",
 				},
 			},
-			Metadata: containerMetadata,
+			Metadata: encryptableContainerMetadata,
 		},
 		{
 			ID:             targetISO,
 			Kind:           protocol.BuildKindBundle,
 			Label:          "ISO disk image",
-			Format:         "iso",
+			Format:         protocol.FormatISO,
 			Platforms:      []string{"any/any"},
 			Traits:         []string{"disk-image"},
 			OptionalTraits: []string{"nested"},
@@ -215,7 +222,7 @@ var buildSchema = protocol.BuildSchema{
 			ID:             targetVHD,
 			Kind:           protocol.BuildKindBundle,
 			Label:          "VHD disk image",
-			Format:         "vhd",
+			Format:         protocol.FormatVHD,
 			Platforms:      []string{"any/any"},
 			Traits:         []string{"disk-image"},
 			OptionalTraits: []string{"nested"},
@@ -242,7 +249,7 @@ var buildSchema = protocol.BuildSchema{
 			ID:             targetVHDX,
 			Kind:           protocol.BuildKindBundle,
 			Label:          "VHDX disk image",
-			Format:         "vhdx",
+			Format:         protocol.FormatVHDX,
 			Platforms:      []string{"any/any"},
 			Traits:         []string{"disk-image"},
 			OptionalTraits: []string{"nested"},
@@ -262,7 +269,7 @@ var buildSchema = protocol.BuildSchema{
 			ID:             targetHTMLSmuggle,
 			Kind:           protocol.BuildKindBundle,
 			Label:          "HTML smuggling page",
-			Format:         "html",
+			Format:         protocol.FormatHTML,
 			Platforms:      []string{"any/any"},
 			Traits:         []string{"web"},
 			OptionalTraits: []string{"encrypted"},
@@ -271,10 +278,11 @@ var buildSchema = protocol.BuildSchema{
 				{
 					Key:         "payload",
 					Label:       "Payload artifact or file",
-					Description: "The build artifact or uploaded file to embed inside the HTML page.",
+					Description: "The build artifact or uploaded file to embed inside the HTML page (up to 64 MiB).",
 					Required:    true,
 					Multiple:    false,
 					AllowFiles:  true,
+					MaxFileSize: 64 << 20,
 				},
 			},
 			Fields: []protocol.FieldSpec{
@@ -287,11 +295,7 @@ var buildSchema = protocol.BuildSchema{
 				},
 				{
 					Key: "obfuscation", Type: protocol.FieldEnum, Label: "Payload encoding", Default: "xor", Order: 4,
-					Options: []protocol.EnumOption{
-						{Value: "xor", Label: "XOR + Base64 (works on file:// and HTTP)"},
-						{Value: "aes-gcm", Label: "AES-256-GCM (Web Crypto, requires HTTPS or localhost)"},
-						{Value: "base64", Label: "Plain Base64"},
-					},
+					Options: htmlObfuscationOptions,
 				},
 				{
 					Key: "auto_download", Type: protocol.FieldBool, Label: "Auto-download on open", Default: true, Order: 5,
@@ -318,7 +322,8 @@ var buildSchema = protocol.BuildSchema{
 					Key: "embedded_sha256", Type: protocol.FieldString, Label: "Embedded SHA-256", Group: "Payload", Order: 3, Required: true,
 				},
 				{
-					Key: "obfuscation", Type: protocol.FieldString, Label: "Encoding", Group: "Payload", Order: 4, Required: true,
+					Key: "obfuscation", Type: protocol.FieldEnum, Label: "Encoding", Group: "Payload", Order: 4, Required: true,
+					Options: htmlObfuscationOptions,
 				},
 			},
 		},
