@@ -199,8 +199,8 @@ var buildSchema = protocol.BuildSchema{
 			Inputs:         multiItemInputs,
 			Fields: []protocol.FieldSpec{
 				{
-					Key: "volume_label", Type: protocol.FieldString, Label: "Volume label", Default: "CRATE", MaxLength: 32, Order: 2,
-					Description: "Drive label shown when the ISO is mounted.",
+					Key: "volume_label", Type: protocol.FieldString, Label: "Volume label", MaxLength: 32, Order: 2,
+					Description: "Optional drive label shown when the ISO is mounted. Leave empty for an unlabeled disc.",
 				},
 				folderField(3),
 			},
@@ -218,8 +218,8 @@ var buildSchema = protocol.BuildSchema{
 			Inputs:         multiItemInputs,
 			Fields: []protocol.FieldSpec{
 				{
-					Key: "volume_label", Type: protocol.FieldString, Label: "Volume label", Default: "CRATE", MaxLength: 11, Order: 2,
-					Description: "FAT32 volume label (up to 11 ASCII characters).",
+					Key: "volume_label", Type: protocol.FieldString, Label: "Volume label", MaxLength: 11, Order: 2,
+					Description: "Optional FAT32 volume label (up to 11 ASCII characters). Leave empty for an unlabeled volume.",
 				},
 				folderField(3),
 				{
@@ -244,8 +244,8 @@ var buildSchema = protocol.BuildSchema{
 			Inputs:         multiItemInputs,
 			Fields: []protocol.FieldSpec{
 				{
-					Key: "volume_label", Type: protocol.FieldString, Label: "Volume label", Default: "CRATE", MaxLength: 11, Order: 2,
-					Description: "FAT32 volume label (up to 11 ASCII characters).",
+					Key: "volume_label", Type: protocol.FieldString, Label: "Volume label", MaxLength: 11, Order: 2,
+					Description: "Optional FAT32 volume label (up to 11 ASCII characters). Leave empty for an unlabeled volume.",
 				},
 				folderField(3),
 			},

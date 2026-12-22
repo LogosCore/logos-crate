@@ -93,7 +93,12 @@ func packDiskImage(ctx context.Context, job *factory.Job, req protocol.BuildRequ
 
 	label := sanitizeVolumeLabel(stringValue(req.Values, "volume_label"), 11)
 	job.Logf("formatting %d MiB FAT32 partition (label %q)", partMB, label)
-	if out, err := runTool(ctx, prep.workDir, mkfs, "-F", "32", "-h", "2048", "-n", label, partPath); err != nil {
+	mkfsArgs := []string{"-F", "32", "-h", "2048"}
+	if label != "" {
+		mkfsArgs = append(mkfsArgs, "-n", label)
+	}
+	mkfsArgs = append(mkfsArgs, partPath)
+	if out, err := runTool(ctx, prep.workDir, mkfs, mkfsArgs...); err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -244,15 +249,12 @@ func collectParentDirs(paths []string) []string {
 func sanitizeVolumeLabel(raw string, maxLen int) string {
 	var b strings.Builder
 	for _, r := range strings.ToUpper(strings.TrimSpace(raw)) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == ' ' {
 			b.WriteRune(r)
 			if b.Len() >= maxLen {
 				break
 			}
 		}
 	}
-	if b.Len() == 0 {
-		return "CRATE"
-	}
-	return b.String()
+	return strings.TrimSpace(b.String())
 }

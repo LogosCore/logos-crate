@@ -266,16 +266,22 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 
 	if _, ok := findTool("xorriso", "genisoimage", "mkisofs"); ok {
 		isoTarget, _ := buildSchema.Target(targetISO)
+		// Default (omitted) volume_label must produce an unlabeled ISO with no "CRATE" or "ISOIMAGE" stamp.
 		isoOut := factorytest.Run(t, buildSchema, &crateBuilder{}, store, protocol.BuildRequest{
 			Target:         targetISO,
 			Platform:       "any/any",
 			SchemaVersion:  buildSchema.Version,
-			Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(isoTarget, "any/any"), map[string]any{"volume_label": "DOCS_DISC"}),
+			Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(isoTarget, "any/any"), map[string]any{}),
 			Inputs:         map[string][]string{"items": {f1, f2}},
 			InputArtifacts: map[string]protocol.BuildInputArtifact{f1: in1, f2: in2},
 		})
 		if isoOut.Result.Status != protocol.BuildSucceeded {
 			t.Fatalf("iso failed: %+v (%s)", isoOut.Result.Error, isoOut.Result.Log)
+		}
+		for _, leak := range []string{"CRATE", "ISOIMAGE"} {
+			if bytes.Contains(bytes.ToUpper(isoOut.Artifact), []byte(leak)) {
+				t.Fatalf("unlabeled ISO leaked default volume label %q", leak)
+			}
 		}
 	}
 
@@ -287,22 +293,24 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 		t.Skip("disk image tools not installed")
 	}
 
-	// Build VHD (dynamic) and verify VHD footer geometry + MBR NT disk signature + partition bounds!
+	// Build VHD (dynamic) with default (unlabeled) volume_label and verify VHD footer geometry + MBR NT disk signature + partition bounds!
 	vhdTarget, _ := buildSchema.Target(targetVHD)
 	vhdOut := factorytest.Run(t, buildSchema, &crateBuilder{}, store, protocol.BuildRequest{
 		Target:        targetVHD,
 		Platform:      "any/any",
 		SchemaVersion: buildSchema.Version,
 		Values: protocol.ResolveFieldValues(buildSchema.PlatformFields(vhdTarget, "any/any"), map[string]any{
-			"folder":       "bundle/docs",
-			"volume_label": "CRATEVHD",
-			"subformat":    "dynamic",
+			"folder":    "bundle/docs",
+			"subformat": "dynamic",
 		}),
 		Inputs:         map[string][]string{"items": {f1, f2}},
 		InputArtifacts: map[string]protocol.BuildInputArtifact{f1: in1, f2: in2},
 	})
 	if vhdOut.Result.Status != protocol.BuildSucceeded {
 		t.Fatalf("vhd failed: %+v (%s)", vhdOut.Result.Error, vhdOut.Result.Log)
+	}
+	if bytes.Contains(bytes.ToUpper(vhdOut.Artifact), []byte("CRATE")) {
+		t.Fatal("unlabeled VHD leaked CRATE volume label")
 	}
 	if len(vhdOut.Artifact) < 512 {
 		t.Fatalf("vhd too small: %d", len(vhdOut.Artifact))
@@ -346,18 +354,21 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 		t.Fatalf("MBR partition end (%d B) exceeds VHD CurrentSize (%d B)", partEndBytes, currentSize)
 	}
 
-	// Build VHDX as well.
+	// Build VHDX with a custom label containing a space (e.g. "NEW VOLUME") and verify no CRATE leak when unlabeled.
 	vhdxTarget, _ := buildSchema.Target(targetVHDX)
 	vhdxOut := factorytest.Run(t, buildSchema, &crateBuilder{}, store, protocol.BuildRequest{
 		Target:         targetVHDX,
 		Platform:       "any/any",
 		SchemaVersion:  buildSchema.Version,
-		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(vhdxTarget, "any/any"), map[string]any{"volume_label": "CRATEVHDX"}),
+		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(vhdxTarget, "any/any"), map[string]any{"volume_label": "New Volume"}),
 		Inputs:         map[string][]string{"items": {f2}},
 		InputArtifacts: map[string]protocol.BuildInputArtifact{f2: in2},
 	})
 	if vhdxOut.Result.Status != protocol.BuildSucceeded || !bytes.HasPrefix(vhdxOut.Artifact, []byte("vhdxfile")) {
 		t.Fatalf("vhdx failed or bad magic: %+v", vhdxOut.Result)
+	}
+	if bytes.Contains(bytes.ToUpper(vhdxOut.Artifact), []byte("CRATE")) {
+		t.Fatal("VHDX leaked CRATE string")
 	}
 }
 
