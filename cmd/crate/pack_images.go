@@ -71,7 +71,7 @@ func packDiskImage(ctx context.Context, job *factory.Job, req protocol.BuildRequ
 
 	// Minimum FAT32 partition is ~36 MiB; include proportional FAT + cluster slack.
 	const sectorSize int64 = 512
-	const partStartSector uint32 = 2048    // 1 MiB alignment
+	const partStartSector uint32 = 2048      // 1 MiB alignment
 	const trailingSlackSectors uint32 = 2048 // 1 MiB trailing slack so VHD CHS rounding never truncates the MBR partition
 	neededBytes := prep.uncompressed + prep.uncompressed/16 + int64(len(prep.entries))*32768 + (16 << 20)
 	partMB := max(int64(40), (neededBytes+(1<<20)-1)>>20)

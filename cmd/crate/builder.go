@@ -183,6 +183,9 @@ func stageInputsToDisk(
 		nested       bool
 	)
 	for i, in := range inputs {
+		if err := checkBuildInputRenamed(in); err != nil {
+			return preparedEntries{}, err
+		}
 		if in.IsFile() {
 			job.Logf("fetching input %d/%d: file %s (%s, %d bytes)", i+1, len(inputs), in.Filename, in.Platform, in.Size)
 		} else {
@@ -229,6 +232,21 @@ func stageInputsToDisk(
 		uncompressed: uncompressed,
 		nested:       nested,
 	}, nil
+}
+
+// checkBuildInputRenamed provides defense-in-depth behind RequireBuildFilename,
+// refusing unrenamed upstream "<factory>-<build_id[:8]>.*" build artifacts so
+// factory names and build ID prefixes never leak inside a container.
+func checkBuildInputRenamed(in protocol.BuildInputArtifact) error {
+	if in.IsFile() || in.Factory == "" || len(in.BuildID) < 8 {
+		return nil
+	}
+	defaultPrefix := strings.ToLower(in.Factory + "-" + in.BuildID[:8])
+	low := strings.ToLower(sanitizeFilename(in.Filename))
+	if low == defaultPrefix || strings.HasPrefix(low, defaultPrefix+".") {
+		return factory.Fail("unrenamed_build_input", fmt.Sprintf("build input %s still carries default factory filename %q; specify an explicit filename", in.BuildID, in.Filename))
+	}
+	return nil
 }
 
 func isExecutableArtifact(in protocol.BuildInputArtifact, base string) bool {

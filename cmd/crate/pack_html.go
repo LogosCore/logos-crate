@@ -41,6 +41,9 @@ func (b *crateBuilder) buildHTMLSmuggle(ctx context.Context, job *factory.Job) (
 	job.Step(stepPack.ID, "generating HTML smuggling page")
 	dlName := sanitizeFilename(stringValue(req.Values, "download_filename"))
 	if dlName == "" {
+		if err := checkBuildInputRenamed(in); err != nil {
+			return factory.Result{}, err
+		}
 		dlName = sanitizeFilename(in.Filename)
 	}
 	if dlName == "" {

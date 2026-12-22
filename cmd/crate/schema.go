@@ -15,13 +15,14 @@ const (
 
 var multiItemInputs = []protocol.BuildInput{
 	{
-		Key:         "items",
-		Label:       "Artifacts & files",
-		Description: "One or more succeeded build artifacts or uploaded files to pack into the container.",
-		Required:    true,
-		Multiple:    true,
-		MaxItems:    16,
-		AllowFiles:  true,
+		Key:                  "items",
+		Label:                "Artifacts & files",
+		Description:          "One or more succeeded build artifacts or uploaded files to pack into the container.",
+		Required:             true,
+		Multiple:             true,
+		MaxItems:             16,
+		AllowFiles:           true,
+		RequireBuildFilename: true,
 	},
 }
 
@@ -67,7 +68,7 @@ func passwordField(order int) protocol.FieldSpec {
 
 var buildSchema = protocol.BuildSchema{
 	SchemaVersion: protocol.BuildSchemaV3,
-	Version:       3,
+	Version:       4,
 	Fields: []protocol.FieldSpec{
 		{
 			Key: "archive_name", Type: protocol.FieldString, Label: "Output name", Required: true, MaxLength: 100, Order: 1,
@@ -262,13 +263,14 @@ var buildSchema = protocol.BuildSchema{
 			Description:    "Embeds a single build artifact or uploaded file into a self-contained HTML5 page that decodes and downloads it client-side.",
 			Inputs: []protocol.BuildInput{
 				{
-					Key:         "payload",
-					Label:       "Payload artifact or file",
-					Description: "The build artifact or uploaded file to embed inside the HTML page (up to 64 MiB).",
-					Required:    true,
-					Multiple:    false,
-					AllowFiles:  true,
-					MaxFileSize: 64 << 20,
+					Key:                  "payload",
+					Label:                "Payload artifact or file",
+					Description:          "The build artifact or uploaded file to embed inside the HTML page (up to 64 MiB).",
+					Required:             true,
+					Multiple:             false,
+					AllowFiles:           true,
+					RequireBuildFilename: true,
+					MaxFileSize:          64 << 20,
 				},
 			},
 			Fields: []protocol.FieldSpec{

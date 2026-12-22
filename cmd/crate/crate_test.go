@@ -46,8 +46,17 @@ func TestSchemaAndIconsAreValid(t *testing.T) {
 	if archiveField == nil || !archiveField.Required || archiveField.Default != nil {
 		t.Fatalf("archive_name must be required with no default, got %+v", archiveField)
 	}
-	if problems := protocol.ValidateFieldValues([]protocol.FieldSpec{*archiveField}, map[string]any{}); problems["archive_name"] == "" {
+	if problems := protocol.ValidateFieldValues([]protocol.FieldSpec{*archiveField}, map[string]any{}); problems["archiveField"] == "" && problems["archive_name"] == "" {
 		t.Fatalf("missing archive_name should be rejected, got %v", problems)
+	}
+
+	// Every input slot across every target must enforce RequireBuildFilename.
+	for _, tgt := range buildSchema.Targets {
+		for _, in := range tgt.Inputs {
+			if !in.RequireBuildFilename {
+				t.Errorf("target %s input %s must set RequireBuildFilename=true", tgt.ID, in.Key)
+			}
+		}
 	}
 }
 
@@ -205,6 +214,22 @@ func TestFilenameSanitizationAndCaseInsensitiveDeduplication(t *testing.T) {
 	// An archive_name that sanitizes to empty must fail rather than falling back to crate-<id>.
 	if _, err := outputStem(protocol.BuildRequest{BuildID: "11111111-1111-4111-8111-111111111111", Values: map[string]any{"archive_name": "..."}}, ".zip"); err == nil {
 		t.Fatal("expected error for invalid archive_name '...'")
+	}
+
+	// Defense-in-depth: unrenamed upstream "<factory>-<build_id[:8]>.*" build filenames are rejected.
+	if err := checkBuildInputRenamed(protocol.BuildInputArtifact{
+		BuildID:  "5b0c4f6e-8a1d-4c2b-9e7f-3d2a1b0c9e8f",
+		Factory:  "mammoth",
+		Filename: "mammoth-5b0c4f6e.exe",
+	}); err == nil {
+		t.Fatal("expected checkBuildInputRenamed to reject default mammoth-5b0c4f6e.exe filename")
+	}
+	if err := checkBuildInputRenamed(protocol.BuildInputArtifact{
+		Source:   protocol.BuildInputSourceFile,
+		FileID:   "5b0c4f6e-8a1d-4c2b-9e7f-3d2a1b0c9e8f",
+		Filename: "Report.pdf",
+	}); err != nil {
+		t.Fatalf("expected uploaded file to pass checkBuildInputRenamed: %v", err)
 	}
 }
 
