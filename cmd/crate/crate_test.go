@@ -96,9 +96,12 @@ func TestZIPAndTarGZBubbles(t *testing.T) {
 	for _, f := range zr.File {
 		names = append(names, f.Name)
 	}
-	for _, want := range []string{"docs/bob.bin", "docs/README.txt", "docs/manifest.json"} {
-		if !slices.Contains(names, want) {
-			t.Fatalf("zip missing %q; got %v", want, names)
+	if want := []string{"docs/bob.bin", "docs/README.txt"}; !slices.Equal(names, want) {
+		t.Fatalf("zip entries = %v, want %v", names, want)
+	}
+	for _, leak := range []string{"manifest.json", bID, fID, zipReq.BuildID} {
+		if bytes.Contains(zipOut.Artifact, []byte(leak)) {
+			t.Fatalf("zip artifact leaked %q", leak)
 		}
 	}
 
@@ -145,7 +148,7 @@ func TestZIPAndTarGZBubbles(t *testing.T) {
 		}
 		modes[hdr.Name] = hdr.Mode
 	}
-	if modes["bob.bin"] != 0o755 || modes["README.txt"] != 0o644 {
+	if len(modes) != 2 || modes["bob.bin"] != 0o755 || modes["README.txt"] != 0o644 {
 		t.Fatalf("unexpected tar modes: %+v", modes)
 	}
 }

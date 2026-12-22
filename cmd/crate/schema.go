@@ -58,13 +58,6 @@ func folderField(order int) protocol.FieldSpec {
 	}
 }
 
-func manifestField(order int, def bool) protocol.FieldSpec {
-	return protocol.FieldSpec{
-		Key: "include_manifest", Type: protocol.FieldBool, Label: "Include manifest.json", Default: def, Order: order,
-		Description: "Include a manifest.json listing each packed artifact's filename, format, platform, and SHA-256.",
-	}
-}
-
 func passwordField(order int) protocol.FieldSpec {
 	return protocol.FieldSpec{
 		Key: "password", Type: protocol.FieldSecret, Label: "Password", Group: "Encryption", MaxLength: 128, Order: order,
@@ -74,7 +67,7 @@ func passwordField(order int) protocol.FieldSpec {
 
 var buildSchema = protocol.BuildSchema{
 	SchemaVersion: protocol.BuildSchemaV3,
-	Version:       1,
+	Version:       2,
 	Fields: []protocol.FieldSpec{
 		{
 			Key: "archive_name", Type: protocol.FieldString, Label: "Output name", MaxLength: 100, Order: 1,
@@ -101,10 +94,9 @@ var buildSchema = protocol.BuildSchema{
 						{Value: "store", Label: "Store (uncompressed)"},
 					},
 				},
-				manifestField(4, true),
-				passwordField(5),
+				passwordField(4),
 				{
-					Key: "encryption", Type: protocol.FieldEnum, Label: "ZIP encryption", Group: "Encryption", Default: "aes256", Order: 6,
+					Key: "encryption", Type: protocol.FieldEnum, Label: "ZIP encryption", Group: "Encryption", Default: "aes256", Order: 5,
 					Description: "Applied when a password is set. ZipCrypto opens natively in Windows Explorer; AES-256 is stronger.",
 					Options: []protocol.EnumOption{
 						{Value: "aes256", Label: "AES-256"},
@@ -134,7 +126,6 @@ var buildSchema = protocol.BuildSchema{
 						{Value: "best", Label: "Best (smallest)"},
 					},
 				},
-				manifestField(4, true),
 			},
 			Metadata: containerMetadata,
 		},
@@ -159,10 +150,9 @@ var buildSchema = protocol.BuildSchema{
 						{Value: "9", Label: "Ultra (9)"},
 					},
 				},
-				manifestField(4, true),
-				passwordField(5),
+				passwordField(4),
 				{
-					Key: "encrypt_headers", Type: protocol.FieldBool, Label: "Encrypt filenames (headers)", Group: "Encryption", Default: true, Order: 6,
+					Key: "encrypt_headers", Type: protocol.FieldBool, Label: "Encrypt filenames (headers)", Group: "Encryption", Default: true, Order: 5,
 					Description: "Hide archive filenames when a password is set (-mhe=on).",
 				},
 			},
@@ -189,10 +179,9 @@ var buildSchema = protocol.BuildSchema{
 						{Value: "5", Label: "Best (5)"},
 					},
 				},
-				manifestField(4, true),
-				passwordField(5),
+				passwordField(4),
 				{
-					Key: "encrypt_headers", Type: protocol.FieldBool, Label: "Encrypt filenames (headers)", Group: "Encryption", Default: true, Order: 6,
+					Key: "encrypt_headers", Type: protocol.FieldBool, Label: "Encrypt filenames (headers)", Group: "Encryption", Default: true, Order: 5,
 					Description: "Hide archive filenames when a password is set (-hp).",
 				},
 			},
@@ -214,7 +203,6 @@ var buildSchema = protocol.BuildSchema{
 					Description: "Drive label shown when the ISO is mounted.",
 				},
 				folderField(3),
-				manifestField(4, false),
 			},
 			Metadata: containerMetadata,
 		},
@@ -241,7 +229,6 @@ var buildSchema = protocol.BuildSchema{
 						{Value: "fixed", Label: "Fixed size"},
 					},
 				},
-				manifestField(5, false),
 			},
 			Metadata: containerMetadata,
 		},
@@ -261,7 +248,6 @@ var buildSchema = protocol.BuildSchema{
 					Description: "FAT32 volume label (up to 11 ASCII characters).",
 				},
 				folderField(3),
-				manifestField(4, false),
 			},
 			Metadata: containerMetadata,
 		},

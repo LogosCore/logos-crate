@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -43,28 +42,6 @@ type stagedEntry struct {
 	srcPath string
 	size    int64
 	execBit bool
-}
-
-type crateManifest struct {
-	BuildID   string               `json:"build_id"`
-	Target    string               `json:"target"`
-	CreatedAt string               `json:"created_at"`
-	Items     []crateManifestEntry `json:"items"`
-}
-
-type crateManifestEntry struct {
-	Entry    string   `json:"entry"`
-	Source   string   `json:"source"`
-	BuildID  string   `json:"build_id,omitempty"`
-	FileID   string   `json:"file_id,omitempty"`
-	Factory  string   `json:"factory,omitempty"`
-	Target   string   `json:"target,omitempty"`
-	Filename string   `json:"filename"`
-	Size     int64    `json:"size"`
-	SHA256   string   `json:"sha256"`
-	Format   string   `json:"format,omitempty"`
-	Platform string   `json:"platform"`
-	Traits   []string `json:"traits,omitempty"`
 }
 
 type preparedEntries struct {
@@ -175,15 +152,6 @@ func (b *crateBuilder) buildContainer(ctx context.Context, job *factory.Job) (fa
 	return factory.Result{Traits: traits, Metadata: meta}, nil
 }
 
-func defaultIncludeManifest(target string) bool {
-	switch target {
-	case targetZIP, targetTarGZ, target7z, targetRAR:
-		return true
-	default:
-		return false
-	}
-}
-
 func stageInputsToDisk(
 	ctx context.Context,
 	job *factory.Job,
@@ -192,14 +160,11 @@ func stageInputsToDisk(
 	workDir, stageDir string,
 ) (preparedEntries, error) {
 	folder := sanitizeFolder(stringValue(req.Values, "folder"))
-	includeManifest := boolValue(req.Values, "include_manifest", defaultIncludeManifest(req.Target))
 	used := map[string]bool{}
-	now := time.Now().UTC()
 
 	var (
 		entries      []stagedEntry
 		entryPaths   []string
-		manifestList []crateManifestEntry
 		uncompressed int64
 		nested       bool
 	)
@@ -240,44 +205,6 @@ func stageInputsToDisk(
 		entries = append(entries, stagedEntry{relPath: rel, srcPath: dst, size: in.Size, execBit: execBit})
 		entryPaths = append(entryPaths, rel)
 		uncompressed += in.Size
-		manifestList = append(manifestList, crateManifestEntry{
-			Entry:    rel,
-			Source:   in.EffectiveSource(),
-			BuildID:  in.BuildID,
-			FileID:   in.FileID,
-			Factory:  in.Factory,
-			Target:   in.Target,
-			Filename: in.Filename,
-			Size:     in.Size,
-			SHA256:   in.SHA256,
-			Format:   in.Format,
-			Platform: in.Platform,
-			Traits:   in.Traits,
-		})
-	}
-
-	if includeManifest {
-		mb, err := json.MarshalIndent(crateManifest{
-			BuildID:   req.BuildID,
-			Target:    req.Target,
-			CreatedAt: now.Format(time.RFC3339),
-			Items:     manifestList,
-		}, "", "  ")
-		if err != nil {
-			return preparedEntries{}, fmt.Errorf("marshal manifest: %w", err)
-		}
-		mb = append(mb, '\n')
-		rel := uniqueEntry(folder, "manifest.json", req.BuildID, used)
-		dst := filepath.Join(stageDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return preparedEntries{}, err
-		}
-		if err := os.WriteFile(dst, mb, 0o644); err != nil {
-			return preparedEntries{}, err
-		}
-		entries = append(entries, stagedEntry{relPath: rel, srcPath: dst, size: int64(len(mb))})
-		entryPaths = append(entryPaths, rel)
-		uncompressed += int64(len(mb))
 	}
 
 	return preparedEntries{
