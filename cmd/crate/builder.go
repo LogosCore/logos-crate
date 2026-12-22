@@ -31,9 +31,6 @@ func (b *crateBuilder) Steps(_ protocol.BuildRequest) []protocol.BuildStep {
 }
 
 func (b *crateBuilder) Build(ctx context.Context, job *factory.Job) (factory.Result, error) {
-	if job.Request.Target == targetHTMLSmuggle {
-		return b.buildHTMLSmuggle(ctx, job)
-	}
 	return b.buildContainer(ctx, job)
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/logoscore/logos-golang-factory-core/pkg/factory"
 	"github.com/logoscore/logos-golang-protocol/protocol"
@@ -25,9 +27,30 @@ func packISO(ctx context.Context, job *factory.Job, req protocol.BuildRequest, p
 	outPath := filepath.Join(prep.workDir, "out.iso")
 	var args []string
 	if filepath.Base(bin) == "xorriso" {
-		args = []string{"-as", "mkisofs", "-iso-level", "3", "-J", "-joliet-long", "-R", "-V", label, "-o", outPath, prep.stageDir}
+		args = []string{
+			"-as", "mkisofs",
+			"-iso-level", "3",
+			"-J", "-joliet-long",
+			"-sysid", "",
+			"-appid", "",
+			"-publisher", "",
+			"-preparer", "",
+			"-V", label,
+			"-o", outPath,
+			prep.stageDir,
+		}
 	} else {
-		args = []string{"-iso-level", "3", "-J", "-joliet-long", "-R", "-V", label, "-o", outPath, prep.stageDir}
+		args = []string{
+			"-iso-level", "3",
+			"-J", "-joliet-long",
+			"-sysid", "",
+			"-A", "",
+			"-publisher", "",
+			"-p", "",
+			"-V", label,
+			"-o", outPath,
+			prep.stageDir,
+		}
 	}
 	job.Logf("building ISO image (label %q, %d entries)", label, len(prep.entries))
 	if out, err := runTool(ctx, prep.workDir, bin, args...); err != nil {
@@ -92,8 +115,10 @@ func packDiskImage(ctx context.Context, job *factory.Job, req protocol.BuildRequ
 	}
 
 	label := sanitizeVolumeLabel(stringValue(req.Values, "volume_label"), 11)
+	var volID [4]byte
+	_, _ = rand.Read(volID[:])
 	job.Logf("formatting %d MiB FAT32 partition (label %q)", partMB, label)
-	mkfsArgs := []string{"-F", "32", "-h", "2048"}
+	mkfsArgs := []string{"-F", "32", "-h", "2048", "-i", hex.EncodeToString(volID[:])}
 	if label != "" {
 		mkfsArgs = append(mkfsArgs, "-n", label)
 	}
@@ -104,6 +129,9 @@ func packDiskImage(ctx context.Context, job *factory.Job, req protocol.BuildRequ
 		}
 		job.Logf("mkfs.vfat failed: %s", string(out))
 		return "", factory.Fail("pack_failed", "FAT32 formatting failed; see build log")
+	}
+	if err := scrubFAT32BootSectors(partPath); err != nil {
+		return "", fmt.Errorf("scrub FAT32 boot sectors: %w", err)
 	}
 
 	// Create any subdirectories inside the FAT32 image with mmd, then copy files with mcopy.
@@ -188,7 +216,129 @@ func packDiskImage(ctx context.Context, job *factory.Job, req protocol.BuildRequ
 		return "", factory.Fail("pack_failed", "qemu-img conversion failed; see build log")
 	}
 	_ = os.Remove(rawPath)
+	switch qemuFormat {
+	case "vpc":
+		if err := scrubVHDFooters(outPath); err != nil {
+			return "", fmt.Errorf("scrub VHD footer: %w", err)
+		}
+	case "vhdx":
+		if err := scrubVHDXCreator(outPath); err != nil {
+			return "", fmt.Errorf("scrub VHDX creator: %w", err)
+		}
+	}
 	return outPath, nil
+}
+
+// scrubFAT32BootSectors replaces mkfs.vfat's OEM name ("mkfs.fat") with
+// Windows' standard "MSDOS5.0" and zeros the dosfstools English boot error
+// message in both the primary and backup FAT32 boot sectors.
+func scrubFAT32BootSectors(partPath string) error {
+	f, err := os.OpenFile(partPath, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	var vbr [512]byte
+	if _, err := io.ReadFull(f, vbr[:]); err != nil {
+		return err
+	}
+	if vbr[510] != 0x55 || vbr[511] != 0xAA || string(vbr[82:90]) != "FAT32   " {
+		return fmt.Errorf("unexpected FAT32 boot sector")
+	}
+	backupSec := binary.LittleEndian.Uint16(vbr[50:52])
+	copy(vbr[3:11], "MSDOS5.0")
+	clear(vbr[0x5A:0x1FE])
+
+	if _, err := f.WriteAt(vbr[:], 0); err != nil {
+		return err
+	}
+	if backupSec > 0 && backupSec < 32 {
+		if _, err := f.WriteAt(vbr[:], int64(backupSec)*512); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+
+// scrubVHDFooters replaces qemu-img's "qem2" Creator Application / Version in
+// the 512-byte conectix footer (and dynamic VHD header copy at offset 0) with
+// Windows DiskPart/Hyper-V values ("win " + 0x000a0000) and recomputes the
+// 1's-complement checksum.
+func scrubVHDFooters(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() < 512 {
+		return fmt.Errorf("VHD too small (%d bytes)", info.Size())
+	}
+
+	offsets := []int64{info.Size() - 512}
+	var head [8]byte
+	if _, err := f.ReadAt(head[:], 0); err == nil && string(head[:]) == "conectix" && info.Size() > 512 {
+		offsets = append([]int64{0}, offsets...)
+	}
+
+	for _, off := range offsets {
+		var footer [512]byte
+		if _, err := f.ReadAt(footer[:], off); err != nil {
+			return err
+		}
+		if string(footer[0:8]) != "conectix" {
+			return fmt.Errorf("missing conectix footer at offset %d", off)
+		}
+		copy(footer[28:32], "win ")
+		binary.BigEndian.PutUint32(footer[32:36], 0x000a0000)
+		copy(footer[36:40], "Wi2k")
+		clear(footer[64:68])
+		var sum uint32
+		for _, b := range footer {
+			sum += uint32(b)
+		}
+		binary.BigEndian.PutUint32(footer[64:68], ^sum)
+		if _, err := f.WriteAt(footer[:], off); err != nil {
+			return err
+		}
+	}
+	return f.Close()
+}
+
+// scrubVHDXCreator replaces qemu-img's UTF-16LE Creator string in the
+// VHDX_FILE_IDENTIFIER header (bytes 8..520, not covered by any CRC) with a
+// standard Windows creator string.
+func scrubVHDXCreator(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	var hdr [520]byte
+	if _, err := f.ReadAt(hdr[:], 0); err != nil {
+		return err
+	}
+	if string(hdr[0:8]) != "vhdxfile" {
+		return fmt.Errorf("missing vhdxfile signature")
+	}
+	clear(hdr[8:520])
+	encoded := utf16.Encode([]rune("Microsoft Windows 10.0.19041"))
+	for i, r := range encoded {
+		if 8+i*2+2 > len(hdr) {
+			break
+		}
+		binary.LittleEndian.PutUint16(hdr[8+i*2:8+i*2+2], r)
+	}
+	if _, err := f.WriteAt(hdr[8:520], 8); err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // buildMBR creates a 512-byte Master Boot Record with a non-zero 32-bit NT

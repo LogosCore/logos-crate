@@ -1,6 +1,6 @@
 // Command crate is a pure-bundle factory that packages Logos build artifacts
 // and user-uploaded files into general-purpose containers: ZIP, TAR.GZ, 7z,
-// RAR, ISO, VHD, VHDX, and HTML smuggling pages.
+// RAR, ISO, VHD, and VHDX.
 package main
 
 import (
@@ -54,7 +54,7 @@ func main() {
 				ModuleName:  "crate",
 				Instance:    instance,
 				Version:     version,
-				Description: "General-purpose bundle factory: ZIP, TAR.GZ, 7z, RAR, ISO, VHD, VHDX, and HTML smuggling",
+				Description: "General-purpose bundle factory: ZIP, TAR.GZ, 7z, RAR, ISO, VHD, and VHDX",
 				Icon:        icon,
 				IconLight:   iconLight,
 			},

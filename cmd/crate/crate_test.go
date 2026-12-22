@@ -323,9 +323,9 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 		if isoOut.Result.Status != protocol.BuildSucceeded {
 			t.Fatalf("iso failed: %+v (%s)", isoOut.Result.Error, isoOut.Result.Log)
 		}
-		for _, leak := range []string{"CRATE", "ISOIMAGE"} {
+		for _, leak := range []string{"CRATE", "ISOIMAGE", "XORRISO", "LIBISOFS", "LINUX", "GENISOIMAGE", "MKISOFS"} {
 			if bytes.Contains(bytes.ToUpper(isoOut.Artifact), []byte(leak)) {
-				t.Fatalf("unlabeled ISO leaked default volume label %q", leak)
+				t.Fatalf("ISO leaked tooling/default stamp %q", leak)
 			}
 		}
 	}
@@ -361,13 +361,18 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 	if len(vhdOut.Artifact) < 512 {
 		t.Fatalf("vhd too small: %d", len(vhdOut.Artifact))
 	}
-	// Check VHD footer (last 512 bytes): cookie "conectix", creator "qem2", CurrentSize at offset 48..56.
+	// Check VHD footer (last 512 bytes): cookie "conectix", scrubbed Windows creator "win ", CurrentSize at offset 48..56.
 	footer := vhdOut.Artifact[len(vhdOut.Artifact)-512:]
 	if string(footer[0:8]) != "conectix" {
 		t.Fatalf("VHD footer cookie = %q, want conectix", string(footer[0:8]))
 	}
-	if string(footer[28:32]) != "qem2" {
-		t.Fatalf("VHD creator app = %q, want qem2 (force_size=on)", string(footer[28:32]))
+	if string(footer[28:32]) != "win " {
+		t.Fatalf("VHD creator app = %q, want %q", string(footer[28:32]), "win ")
+	}
+	for _, leak := range []string{"qem2", "qemu", "mkfs.fat", "bootable floppy"} {
+		if bytes.Contains(bytes.ToLower(vhdOut.Artifact), []byte(leak)) {
+			t.Fatalf("VHD leaked tooling signature %q", leak)
+		}
 	}
 	currentSize := binary.BigEndian.Uint64(footer[48:56])
 
@@ -399,8 +404,19 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 	if partEndBytes > currentSize {
 		t.Fatalf("MBR partition end (%d B) exceeds VHD CurrentSize (%d B)", partEndBytes, currentSize)
 	}
+	// Verify FAT32 boot sector OEM name was scrubbed to "MSDOS5.0".
+	var fatVBR [512]byte
+	if _, err := rawF.ReadAt(fatVBR[:], int64(startLBA)*512); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(fatVBR[3:11]); got != "MSDOS5.0" {
+		t.Fatalf("FAT32 OEM name = %q, want MSDOS5.0", got)
+	}
+	if bytes.Contains(bytes.ToLower(fatVBR[:]), []byte("floppy")) {
+		t.Fatal("FAT32 VBR still contains dosfstools boot message")
+	}
 
-	// Build VHDX with a custom label containing a space (e.g. "NEW VOLUME") and verify no CRATE leak when unlabeled.
+	// Build VHDX with a custom label containing a space (e.g. "NEW VOLUME") and verify no CRATE/QEMU/mkfs.fat leaks.
 	vhdxTarget, _ := buildSchema.Target(targetVHDX)
 	vhdxOut := factorytest.Run(t, buildSchema, &crateBuilder{}, store, protocol.BuildRequest{
 		Target:         targetVHDX,
@@ -413,51 +429,24 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 	if vhdxOut.Result.Status != protocol.BuildSucceeded || !bytes.HasPrefix(vhdxOut.Artifact, []byte("vhdxfile")) {
 		t.Fatalf("vhdx failed or bad magic: %+v", vhdxOut.Result)
 	}
-	if bytes.Contains(bytes.ToUpper(vhdxOut.Artifact), []byte("CRATE")) {
-		t.Fatal("VHDX leaked CRATE string")
+	for _, leak := range [][]byte{
+		[]byte("CRATE"),
+		[]byte("QEMU"),
+		[]byte("Q\x00E\x00M\x00U\x00"),
+		[]byte("mkfs.fat"),
+		[]byte("bootable floppy"),
+	} {
+		if bytes.Contains(vhdxOut.Artifact, leak) {
+			t.Fatalf("VHDX leaked tooling signature %q", leak)
+		}
 	}
-}
-
-func TestHTMLSmuggleModesAndScriptEscaping(t *testing.T) {
-	t.Parallel()
-	store := factorytest.NewStore(t)
-	fID := "33333333-3333-4333-8333-333333333333"
-	inFile := store.InputFile(protocol.BuildInputArtifact{
-		FileID:    fID,
-		Filename:  "report.zip",
-		MediaType: "application/zip",
-		Platform:  "any/any",
-	}, []byte("PK-zip-bytes"))
-
-	target, _ := buildSchema.Target(targetHTMLSmuggle)
-	for _, mode := range []string{"xor", "base64", "aes-gcm"} {
-		req := protocol.BuildRequest{
-			Target:        targetHTMLSmuggle,
-			Platform:      "any/any",
-			SchemaVersion: buildSchema.Version,
-			Values: protocol.ResolveFieldValues(buildSchema.PlatformFields(target, "any/any"), map[string]any{
-				"archive_name":        "invoice-" + mode,
-				"obfuscation":         mode,
-				"page_title":          "Quarterly Report </title><script>bad()</script>",
-				"download_filename":   "doc</script>.zip",
-				"download_media_type": "application/zip</script><!--",
-			}),
-			Inputs:         map[string][]string{"payload": {fID}},
-			InputArtifacts: map[string]protocol.BuildInputArtifact{fID: inFile},
-			Deadline:       time.Now().Add(time.Minute),
-		}
-		out := factorytest.Run(t, buildSchema, &crateBuilder{}, store, req)
-		if out.Result.Status != protocol.BuildSucceeded {
-			t.Fatalf("html-smuggle (%s) failed: %+v (%s)", mode, out.Result.Error, out.Result.Log)
-		}
-		wantEncrypted := mode == "aes-gcm"
-		if slices.Contains(out.Result.Artifact.Traits, "encrypted") != wantEncrypted {
-			t.Fatalf("mode %s encrypted trait mismatch: %v", mode, out.Result.Artifact.Traits)
-		}
-		body := string(out.Artifact)
-		// Exactly one closing </script> tag must exist at the end of the script block.
-		if cnt := strings.Count(strings.ToLower(body), "</script>"); cnt != 1 {
-			t.Fatalf("mode %s had %d </script> tags (script breakout!): %s", mode, cnt, body)
-		}
+	// Verify scrubbed VHDX still parses cleanly through qemu-img.
+	vhdxPath := filepath.Join(tmpDir, "test.vhdx")
+	vhdxRawPath := filepath.Join(tmpDir, "test-vhdx.raw")
+	if err := os.WriteFile(vhdxPath, vhdxOut.Artifact, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runTool(context.Background(), tmpDir, qemuImg, "convert", "-f", "vhdx", "-O", "raw", vhdxPath, vhdxRawPath); err != nil {
+		t.Fatalf("qemu-img convert VHDX back failed: %v (%s)", err, string(out))
 	}
 }

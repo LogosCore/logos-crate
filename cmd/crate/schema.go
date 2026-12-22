@@ -8,9 +8,8 @@ const (
 	target7z          = "seven-zip"
 	targetRAR         = "rar"
 	targetISO         = "iso"
-	targetVHD         = "vhd"
-	targetVHDX        = "vhdx"
-	targetHTMLSmuggle = "html-smuggle"
+	targetVHD   = "vhd"
+	targetVHDX  = "vhdx"
 )
 
 var multiItemInputs = []protocol.BuildInput{
@@ -46,12 +45,6 @@ var encryptableContainerMetadata = append(append([]protocol.FieldSpec{}, contain
 	Description: "Whether the archive was encrypted with a password.",
 })
 
-var htmlObfuscationOptions = []protocol.EnumOption{
-	{Value: "xor", Label: "XOR + Base64 (works on file:// and HTTP)"},
-	{Value: "aes-gcm", Label: "AES-256-GCM (Web Crypto, requires HTTPS or localhost)"},
-	{Value: "base64", Label: "Plain Base64"},
-}
-
 func folderField(order int) protocol.FieldSpec {
 	return protocol.FieldSpec{
 		Key: "folder", Type: protocol.FieldString, Label: "Root folder", MaxLength: 100, Order: order,
@@ -68,7 +61,7 @@ func passwordField(order int) protocol.FieldSpec {
 
 var buildSchema = protocol.BuildSchema{
 	SchemaVersion: protocol.BuildSchemaV3,
-	Version:       4,
+	Version:       5,
 	Fields: []protocol.FieldSpec{
 		{
 			Key: "archive_name", Type: protocol.FieldString, Label: "Output name", Required: true, MaxLength: 100, Order: 1,
@@ -251,69 +244,6 @@ var buildSchema = protocol.BuildSchema{
 				folderField(3),
 			},
 			Metadata: containerMetadata,
-		},
-		{
-			ID:             targetHTMLSmuggle,
-			Kind:           protocol.BuildKindBundle,
-			Label:          "HTML smuggling page",
-			Format:         protocol.FormatHTML,
-			Platforms:      []string{"any/any"},
-			Traits:         []string{"web"},
-			OptionalTraits: []string{"encrypted"},
-			Description:    "Embeds a single build artifact or uploaded file into a self-contained HTML5 page that decodes and downloads it client-side.",
-			Inputs: []protocol.BuildInput{
-				{
-					Key:                  "payload",
-					Label:                "Payload artifact or file",
-					Description:          "The build artifact or uploaded file to embed inside the HTML page (up to 64 MiB).",
-					Required:             true,
-					Multiple:             false,
-					AllowFiles:           true,
-					RequireBuildFilename: true,
-					MaxFileSize:          64 << 20,
-				},
-			},
-			Fields: []protocol.FieldSpec{
-				{
-					Key: "download_filename", Type: protocol.FieldString, Label: "Download filename", MaxLength: 120, Order: 2,
-					Description: "Filename the browser saves the payload as. Defaults to the input's filename.",
-				},
-				{
-					Key: "download_media_type", Type: protocol.FieldString, Label: "Blob MIME type", Default: "application/octet-stream", MaxLength: 120, Order: 3,
-				},
-				{
-					Key: "obfuscation", Type: protocol.FieldEnum, Label: "Payload encoding", Default: "xor", Order: 4,
-					Options: htmlObfuscationOptions,
-				},
-				{
-					Key: "auto_download", Type: protocol.FieldBool, Label: "Auto-download on open", Default: true, Order: 5,
-				},
-				{
-					Key: "page_title", Type: protocol.FieldString, Label: "Page title", Group: "Presentation", Default: "Document Download", MaxLength: 120, Order: 6,
-				},
-				{
-					Key: "heading", Type: protocol.FieldString, Label: "Heading", Group: "Presentation", Default: "Your download is ready", MaxLength: 160, Order: 7,
-				},
-				{
-					Key: "message", Type: protocol.FieldString, Format: protocol.FormatMultiline, Label: "Message", Group: "Presentation",
-					Default: "If the download does not start automatically, click the button below.", MaxLength: 1000, Order: 8,
-				},
-			},
-			Metadata: []protocol.FieldSpec{
-				{
-					Key: "embedded_filename", Type: protocol.FieldString, Label: "Embedded filename", Group: "Payload", Order: 1, Required: true,
-				},
-				{
-					Key: "embedded_size", Type: protocol.FieldBytes, Label: "Embedded size", Group: "Payload", Order: 2, Required: true,
-				},
-				{
-					Key: "embedded_sha256", Type: protocol.FieldString, Label: "Embedded SHA-256", Group: "Payload", Order: 3, Required: true,
-				},
-				{
-					Key: "obfuscation", Type: protocol.FieldEnum, Label: "Encoding", Group: "Payload", Order: 4, Required: true,
-					Options: htmlObfuscationOptions,
-				},
-			},
 		},
 	},
 }
