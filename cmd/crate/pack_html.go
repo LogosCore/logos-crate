@@ -22,6 +22,10 @@ func (b *crateBuilder) buildHTMLSmuggle(ctx context.Context, job *factory.Job) (
 	if !ok {
 		return factory.Result{}, factory.Fail("no_inputs", "a payload artifact or file is required")
 	}
+	stem, err := outputStem(req, ".html")
+	if err != nil {
+		return factory.Result{}, err
+	}
 
 	job.Step(stepFetch.ID, "fetching payload")
 	job.Logf("fetching payload %s (%d bytes)", in.Filename, in.Size)
@@ -78,7 +82,6 @@ func (b *crateBuilder) buildHTMLSmuggle(ctx context.Context, job *factory.Job) (
 		return factory.Result{}, err
 	}
 
-	stem := outputStem(req, ".html")
 	outName := stem + ".html"
 	job.Step(stepUpload.ID, "uploading "+outName)
 	job.Logf("uploading %s: %d bytes (embedded %s, %d bytes, %s)",

@@ -67,11 +67,11 @@ func passwordField(order int) protocol.FieldSpec {
 
 var buildSchema = protocol.BuildSchema{
 	SchemaVersion: protocol.BuildSchemaV3,
-	Version:       2,
+	Version:       3,
 	Fields: []protocol.FieldSpec{
 		{
-			Key: "archive_name", Type: protocol.FieldString, Label: "Output name", MaxLength: 100, Order: 1,
-			Description: "Optional filename stem (without extension). Defaults to crate-<id>.",
+			Key: "archive_name", Type: protocol.FieldString, Label: "Output name", Required: true, MaxLength: 100, Order: 1,
+			Description: "Output filename stem (without extension).",
 		},
 	},
 	Targets: []protocol.BuildTarget{

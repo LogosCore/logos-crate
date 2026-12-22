@@ -35,6 +35,20 @@ func TestSchemaAndIconsAreValid(t *testing.T) {
 			t.Errorf("%s invalid: %v", name, err)
 		}
 	}
+
+	// archive_name is required on every target, with no default ("crate-..." is never emitted).
+	var archiveField *protocol.FieldSpec
+	for i := range buildSchema.Fields {
+		if buildSchema.Fields[i].Key == "archive_name" {
+			archiveField = &buildSchema.Fields[i]
+		}
+	}
+	if archiveField == nil || !archiveField.Required || archiveField.Default != nil {
+		t.Fatalf("archive_name must be required with no default, got %+v", archiveField)
+	}
+	if problems := protocol.ValidateFieldValues([]protocol.FieldSpec{*archiveField}, map[string]any{}); problems["archive_name"] == "" {
+		t.Fatalf("missing archive_name should be rejected, got %v", problems)
+	}
 }
 
 func TestZIPAndTarGZBubbles(t *testing.T) {
@@ -156,25 +170,26 @@ func TestZIPAndTarGZBubbles(t *testing.T) {
 func TestFilenameSanitizationAndCaseInsensitiveDeduplication(t *testing.T) {
 	t.Parallel()
 	used := map[string]bool{}
-	first := uniqueEntry("drop", "App.bin", "11111111-1111-4111-8111-111111111111", used)
-	second := uniqueEntry("drop", "app.bin", "22222222-2222-4222-8222-222222222222", used)
-	if strings.EqualFold(first, second) {
-		t.Fatalf("expected case-insensitive deduplication, got %q and %q", first, second)
+	first := uniqueEntry("drop", "App.bin", used)
+	second := uniqueEntry("drop", "app.bin", used)
+	third := uniqueEntry("drop", "APP.BIN", used)
+	if first != "drop/App.bin" || second != "drop/app-2.bin" || third != "drop/APP-3.BIN" {
+		t.Fatalf("unexpected numeric deduplication: %q, %q, %q", first, second, third)
 	}
 
-	// Dotfile deduplication keeps leading dot instead of "-11111111.bashrc".
+	// Dotfile deduplication keeps leading dot instead of "-2.bashrc".
 	dotUsed := map[string]bool{}
-	_ = uniqueEntry("", ".bashrc", "11111111", dotUsed)
-	dot2 := uniqueEntry("", ".bashrc", "22222222", dotUsed)
-	if !strings.HasPrefix(dot2, ".bashrc-") {
-		t.Fatalf("dotfile dedup = %q, want .bashrc-<id>", dot2)
+	_ = uniqueEntry("", ".bashrc", dotUsed)
+	dot2 := uniqueEntry("", ".bashrc", dotUsed)
+	if dot2 != ".bashrc-2" {
+		t.Fatalf("dotfile dedup = %q, want .bashrc-2", dot2)
 	}
 
 	// Near-255-byte filename stays within 255-byte Linux NAME_MAX after dedup.
 	longName := strings.Repeat("a", 248) + ".txt"
 	longUsed := map[string]bool{}
-	_ = uniqueEntry("", longName, "11111111", longUsed)
-	long2 := uniqueEntry("", longName, "22222222", longUsed)
+	_ = uniqueEntry("", longName, longUsed)
+	long2 := uniqueEntry("", longName, longUsed)
 	if len(long2) > 255 {
 		t.Fatalf("deduplicated filename length %d > 255: %q", len(long2), long2)
 	}
@@ -185,6 +200,11 @@ func TestFilenameSanitizationAndCaseInsensitiveDeduplication(t *testing.T) {
 	}
 	if got := sanitizeFolder("drop:v1/../../sub?dir/ "); got != "drop_v1/sub_dir" {
 		t.Fatalf("sanitizeFolder = %q, want drop_v1/sub_dir", got)
+	}
+
+	// An archive_name that sanitizes to empty must fail rather than falling back to crate-<id>.
+	if _, err := outputStem(protocol.BuildRequest{BuildID: "11111111-1111-4111-8111-111111111111", Values: map[string]any{"archive_name": "..."}}, ".zip"); err == nil {
+		t.Fatal("expected error for invalid archive_name '...'")
 	}
 }
 
@@ -211,7 +231,7 @@ func TestEncryptedZIPAnd7z(t *testing.T) {
 		Target:         targetZIP,
 		Platform:       "any/any",
 		SchemaVersion:  buildSchema.Version,
-		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(zipTarget, "any/any"), map[string]any{"password": passWithSpace}),
+		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(zipTarget, "any/any"), map[string]any{"archive_name": "enc-bundle", "password": passWithSpace}),
 		Inputs:         map[string][]string{"items": {fID}},
 		InputArtifacts: map[string]protocol.BuildInputArtifact{fID: inFile},
 	})
@@ -239,7 +259,7 @@ func TestEncryptedZIPAnd7z(t *testing.T) {
 		Target:         target7z,
 		Platform:       "any/any",
 		SchemaVersion:  buildSchema.Version,
-		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(szTarget, "any/any"), map[string]any{"password": "7z-pass", "encrypt_headers": true}),
+		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(szTarget, "any/any"), map[string]any{"archive_name": "enc-archive", "password": "7z-pass", "encrypt_headers": true}),
 		Inputs:         map[string][]string{"items": {fID}},
 		InputArtifacts: map[string]protocol.BuildInputArtifact{fID: inFile},
 	})
@@ -271,7 +291,7 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 			Target:         targetISO,
 			Platform:       "any/any",
 			SchemaVersion:  buildSchema.Version,
-			Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(isoTarget, "any/any"), map[string]any{}),
+			Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(isoTarget, "any/any"), map[string]any{"archive_name": "disc-image"}),
 			Inputs:         map[string][]string{"items": {f1, f2}},
 			InputArtifacts: map[string]protocol.BuildInputArtifact{f1: in1, f2: in2},
 		})
@@ -300,8 +320,9 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 		Platform:      "any/any",
 		SchemaVersion: buildSchema.Version,
 		Values: protocol.ResolveFieldValues(buildSchema.PlatformFields(vhdTarget, "any/any"), map[string]any{
-			"folder":    "bundle/docs",
-			"subformat": "dynamic",
+			"archive_name": "disk-bundle",
+			"folder":       "bundle/docs",
+			"subformat":    "dynamic",
 		}),
 		Inputs:         map[string][]string{"items": {f1, f2}},
 		InputArtifacts: map[string]protocol.BuildInputArtifact{f1: in1, f2: in2},
@@ -360,7 +381,7 @@ func TestISOAndDiskImagesGeometry(t *testing.T) {
 		Target:         targetVHDX,
 		Platform:       "any/any",
 		SchemaVersion:  buildSchema.Version,
-		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(vhdxTarget, "any/any"), map[string]any{"volume_label": "New Volume"}),
+		Values:         protocol.ResolveFieldValues(buildSchema.PlatformFields(vhdxTarget, "any/any"), map[string]any{"archive_name": "disk-vhdx", "volume_label": "New Volume"}),
 		Inputs:         map[string][]string{"items": {f2}},
 		InputArtifacts: map[string]protocol.BuildInputArtifact{f2: in2},
 	})

@@ -60,6 +60,37 @@ func (b *crateBuilder) buildContainer(ctx context.Context, job *factory.Job) (fa
 		return factory.Result{}, factory.Fail("no_inputs", "at least one build artifact or file is required")
 	}
 
+	var (
+		outPath     string
+		ext         string
+		mediaType   string
+		encrypted   bool
+		encryptable bool
+	)
+
+	switch req.Target {
+	case targetZIP:
+		ext, mediaType, encryptable = ".zip", "application/zip", true
+	case targetTarGZ:
+		ext, mediaType = ".tar.gz", "application/gzip"
+	case target7z:
+		ext, mediaType, encryptable = ".7z", "application/x-7z-compressed", true
+	case targetRAR:
+		ext, mediaType, encryptable = ".rar", "application/vnd.rar", true
+	case targetISO:
+		ext, mediaType = ".iso", "application/x-iso9660-image"
+	case targetVHD:
+		ext, mediaType = ".vhd", "application/x-vhd"
+	case targetVHDX:
+		ext, mediaType = ".vhdx", "application/x-vhdx"
+	default:
+		return factory.Result{}, factory.Fail("unknown_target", "unsupported target "+req.Target)
+	}
+	stem, err := outputStem(req, ext)
+	if err != nil {
+		return factory.Result{}, err
+	}
+
 	workDir, err := os.MkdirTemp("", "crate-build-*")
 	if err != nil {
 		return factory.Result{}, err
@@ -78,37 +109,21 @@ func (b *crateBuilder) buildContainer(ctx context.Context, job *factory.Job) (fa
 	}
 
 	job.Step(stepPack.ID, "packing "+req.Target)
-	var (
-		outPath     string
-		ext         string
-		mediaType   string
-		encrypted   bool
-		encryptable bool
-	)
 	switch req.Target {
 	case targetZIP:
 		outPath, encrypted, err = packZIP(ctx, job, req, prep)
-		ext, mediaType, encryptable = ".zip", "application/zip", true
 	case targetTarGZ:
 		outPath, err = packTarGZ(ctx, job, req, prep)
-		ext, mediaType = ".tar.gz", "application/gzip"
 	case target7z:
 		outPath, encrypted, err = pack7z(ctx, job, req, prep)
-		ext, mediaType, encryptable = ".7z", "application/x-7z-compressed", true
 	case targetRAR:
 		outPath, encrypted, err = packRAR(ctx, job, req, prep)
-		ext, mediaType, encryptable = ".rar", "application/vnd.rar", true
 	case targetISO:
 		outPath, err = packISO(ctx, job, req, prep)
-		ext, mediaType = ".iso", "application/x-iso9660-image"
 	case targetVHD:
 		outPath, err = packDiskImage(ctx, job, req, prep, "vpc")
-		ext, mediaType = ".vhd", "application/x-vhd"
 	case targetVHDX:
 		outPath, err = packDiskImage(ctx, job, req, prep, "vhdx")
-		ext, mediaType = ".vhdx", "application/x-vhdx"
-	default:
-		return factory.Result{}, factory.Fail("unknown_target", "unsupported target "+req.Target)
 	}
 	if err != nil {
 		return factory.Result{}, err
@@ -124,7 +139,6 @@ func (b *crateBuilder) buildContainer(ctx context.Context, job *factory.Job) (fa
 		return factory.Result{}, err
 	}
 
-	stem := outputStem(req, ext)
 	filename := stem + ext
 	job.Step(stepUpload.ID, "uploading "+filename)
 	job.Logf("uploading %s: %d bytes (%d uncompressed), %s", filename, info.Size(), prep.uncompressed, mediaType)
@@ -177,9 +191,9 @@ func stageInputsToDisk(
 		}
 		base := sanitizeFilename(in.Filename)
 		if base == "" {
-			base = "item-" + shortID(in.ID())
+			base = fmt.Sprintf("item-%d", i+1)
 		}
-		rel := uniqueEntry(folder, base, in.ID(), used)
+		rel := uniqueEntry(folder, base, used)
 		dst := filepath.Join(stageDir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return preparedEntries{}, err
@@ -291,7 +305,7 @@ func findTool(names ...string) (string, bool) {
 	return "", false
 }
 
-func outputStem(req protocol.BuildRequest, ext string) string {
+func outputStem(req protocol.BuildRequest, ext string) (string, error) {
 	raw := stringValue(req.Values, "archive_name")
 	if len(raw) > len(ext) && strings.EqualFold(raw[len(raw)-len(ext):], ext) {
 		raw = raw[:len(raw)-len(ext)]
@@ -299,9 +313,9 @@ func outputStem(req protocol.BuildRequest, ext string) string {
 	stem := sanitizeFilename(raw)
 	stem = truncateUTF8Bytes(stem, 200)
 	if stem == "" {
-		stem = "crate-" + shortID(req.BuildID)
+		return "", factory.Fail("invalid_archive_name", "archive_name must contain at least one valid filename character")
 	}
-	return stem
+	return stem, nil
 }
 
 func stringValue(values map[string]any, key string) string {
@@ -320,16 +334,6 @@ func boolValue(values map[string]any, key string, def bool) bool {
 		return v
 	}
 	return def
-}
-
-func shortID(id string) string {
-	if len(id) > 8 {
-		return id[:8]
-	}
-	if id == "" {
-		return "item"
-	}
-	return id
 }
 
 var windowsReservedNames = map[string]bool{
@@ -425,9 +429,10 @@ func splitStemAndExt(base string) (string, string) {
 	return strings.TrimSuffix(base, ext), ext
 }
 
-// uniqueEntry deduplicates relative paths case-insensitively so entries never
-// collide on FAT32 (VHD/VHDX), Joliet (ISO), or Windows/macOS archive extractors.
-func uniqueEntry(folder, base, id string, used map[string]bool) string {
+// uniqueEntry deduplicates relative paths case-insensitively using plain
+// numeric suffixes (-2, -3, ...) so entries never collide on FAT32 (VHD/VHDX),
+// Joliet (ISO), or Windows/macOS archive extractors and never leak build/file IDs.
+func uniqueEntry(folder, base string, used map[string]bool) string {
 	join := func(name string) string {
 		if folder == "" {
 			return name
@@ -441,15 +446,14 @@ func uniqueEntry(folder, base, id string, used map[string]bool) string {
 		return candidate
 	}
 	stem, ext := splitStemAndExt(base)
-	maxStem := max(16, 240-len(ext)-16)
+	maxStem := max(16, 240-len(ext)-12)
 	stem = truncateUTF8Bytes(stem, maxStem)
-	sid := shortID(id)
-	candidate = join(fmt.Sprintf("%s-%s%s", stem, sid, ext))
-	key = strings.ToLower(candidate)
-	for n := 2; used[key]; n++ {
-		candidate = join(fmt.Sprintf("%s-%s-%d%s", stem, sid, n, ext))
+	for n := 2; ; n++ {
+		candidate = join(fmt.Sprintf("%s-%d%s", stem, n, ext))
 		key = strings.ToLower(candidate)
+		if !used[key] {
+			used[key] = true
+			return candidate
+		}
 	}
-	used[key] = true
-	return candidate
 }
