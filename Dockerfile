@@ -1,14 +1,17 @@
 # syntax=docker/dockerfile:1.7
-FROM golang:1.25-bookworm AS builder
+ARG BUILDPLATFORM=linux/amd64
+FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS builder
 WORKDIR /src
 ENV GOPRIVATE=github.com/logoscore/*
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 ARG VERSION=dev
+ARG TARGETOS
+ARG TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -ldflags "-X main.version=${VERSION}" -o /out/crate ./cmd/crate
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags "-X main.version=${VERSION}" -o /out/crate ./cmd/crate
 
 FROM debian:bookworm-slim AS runtime
 ENV LANG=C.UTF-8 \
